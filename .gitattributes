@@ -1,0 +1,36 @@
+# Line endings.
+#
+# This repo is developed on Windows and deployed on Linux (Docker). Git's
+# autocrlf would otherwise give the shell scripts CRLF endings in the working
+# copy, and a CRLF shebang line is not a valid interpreter path on Linux:
+#
+#   ./deploy.sh: /usr/bin/env^M: bad interpreter: No such file or directory
+#
+# The same applies inside the images — a Dockerfile RUN of a CRLF script, or a
+# CRLF .env parsed by docker compose, fails in ways that read as unrelated.
+# Force LF for everything that Linux executes or parses.
+
+* text=auto
+
+*.sh            text eol=lf
+*.bash          text eol=lf
+Dockerfile*     text eol=lf
+*.dockerignore  text eol=lf
+.env.example    text eol=lf
+*.yml           text eol=lf
+*.yaml          text eol=lf
+
+# Windows-only helper scripts stay CRLF.
+*.ps1           text eol=crlf
+*.bat           text eol=crlf
+*.cmd           text eol=crlf
+
+# Binary assets — never touch these.
+*.onnx          binary
+*.pt            binary
+*.npy           binary
+*.jpg           binary
+*.png           binary
+*.webp          binary
+*.task          binary
+*.wasm          binary

@@ -1,0 +1,12 @@
+[Unit]
+Description=Probe ZRK Access every minute and recover if down
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+AccuracySec=15s
+Persistent=true
+Unit=visionai-watchdog.service
+
+[Install]
+WantedBy=timers.target

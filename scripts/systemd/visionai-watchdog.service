@@ -1,0 +1,10 @@
+[Unit]
+Description=Restart ZRK Access if containers or API are down
+After=docker.service visionai.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+Environment=VISIONAI_ROOT=/opt/visionAI
+ExecStart=/usr/local/bin/visionai-watchdog.sh
+User=root

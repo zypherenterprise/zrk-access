@@ -1,0 +1,199 @@
+# syntax=docker/dockerfile:1
+# ZRK Access — FastAPI backend (GPU inference by default; CPU with --build-arg GPU=0)
+#
+# ── GPU vs CPU ───────────────────────────────────────────────────────────────
+# One Dockerfile, switched by `GPU`. Do NOT fork this into a second file — the
+# two builds differ by exactly two package choices, and a parallel Dockerfile
+# is how the CPU and GPU images drift apart on everything else.
+#
+#   GPU=1 (default)  torch cu124 wheels + onnxruntime-gpu.
+#                    Requires on the HOST: an NVIDIA driver and
+#                    nvidia-container-toolkit, plus the `devices:` reservation
+#                    in docker-compose.yml. This image contains NO CUDA
+#                    toolkit of its own: the pip `nvidia-*` wheels that torch
+#                    pulls in carry the runtime libraries, and
+#                    core/device.py::_ensure_cuda_lib_path puts them on
+#                    LD_LIBRARY_PATH for onnxruntime-gpu to find. That is why
+#                    the base image can stay python:3.11-slim (~1 GB saved over
+#                    an nvidia/cuda base).
+#   GPU=0            torch CPU wheels + onnxruntime. The pre-GPU behaviour,
+#                    kept working so a site without a card still builds.
+#
+# ⚠️  onnxruntime-gpu and torch must agree on the CUDA major. onnxruntime-gpu
+#     1.19/1.20 wants CUDA 12 + cuDNN 9, which cu124 torch provides. If you
+#     raise either cap in requirements.txt, re-check that pairing first — the
+#     failure mode is NOT an error, it is CUDAExecutionProvider silently
+#     dropping to CPU, i.e. a GPU deployment quietly running at CPU speed.
+#
+# TWO STAGES. The builder needs a full C toolchain because insightface compiles
+# Cython extensions at install time; the runtime does not, and shipping
+# build-essential + cmake in the final image was several hundred MB of compiler
+# that never runs. The builder installs into a venv at /opt/venv and the runtime
+# copies just that directory.
+#
+# Layer order matters for cache hits:
+#   1. apt + pip deps (change only when requirements.txt changes)
+#   2. COPY source code last
+# Runtime tuning lives in docker-compose.yml / .env — NOT here. Putting ENV
+# above the install layers busts the cache on every knob tweak and reinstalls
+# torch, opencv, insightface and onnxruntime from scratch (hours on a slow CPU).
+
+# Pin bookworm. The floating `python:3.11-slim` tag moved to Debian Trixie;
+# that busts every cached layer and `libgl1` there pulls LLVM (~100 MB) from
+# deb.debian.org — a timeout on a slow site line, not an app bug.
+FROM python:3.11-slim-bookworm AS builder
+
+# 1 = CUDA build (default), 0 = CPU build. Declared before the pip layers so
+# flipping it busts only those.
+ARG GPU=1
+ARG TORCH_CUDA_INDEX=https://download.pytorch.org/whl/cu124
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_DEFAULT_TIMEOUT=600 \
+    PIP_RETRIES=10 \
+    DEBIAN_FRONTEND=noninteractive
+
+# Force IPv4 for apt. AAAA lookups that black-hole are a common cause of
+# `Temporary failure resolving 'deb.debian.org'` inside docker build even
+# when the host itself can resolve (and even with compose `network: host`).
+# The retry loop fails in minutes rather than hanging ~12 min on Ign/Err.
+RUN echo 'Acquire::ForceIPv4 "true";' > /etc/apt/apt.conf.d/99force-ipv4 \
+    && for i in 1 2 3 4 5 6; do \
+         apt-get update && apt-get install -y --no-install-recommends \
+           -o Acquire::Retries=3 \
+           -o Acquire::http::Timeout=20 \
+           build-essential cmake \
+         && break; \
+         echo "apt attempt $i failed; retrying in $((i * 5))s"; \
+         sleep $((i * 5)); \
+       done \
+    && dpkg -s build-essential >/dev/null \
+    && rm -rf /var/lib/apt/lists/*
+
+# A venv (rather than the system site-packages) is what makes the runtime copy
+# a single self-contained directory instead of picking through /usr/local.
+RUN python -m venv /opt/venv
+ENV PATH="/opt/venv/bin:$PATH"
+
+# NOTE: PIP_NO_CACHE_DIR is intentionally NOT set — the pip RUN steps below use
+# a BuildKit cache mount (--mount=type=cache,target=/root/.cache/pip) so
+# downloaded wheels persist between builds.
+# ── Slow / flaky links: this step downloads ~3 GB ───────────────────────────
+# The CUDA stack is dominated by ONE 664 MB file (nvidia-cudnn-cu12). On a
+# ~200 kB/s site link that is a ~40 minute unbroken transfer, and pip has no
+# resumable downloads by default — a mid-transfer stall discards the partial
+# file and the whole build fails (measured here: died at 435/665 MB after 33
+# minutes).
+#
+# Three things make this survivable, and they work together:
+#   * `pip install --upgrade pip` first — `--resume-retries` needs pip >= 25.1.
+#   * `--timeout 120` is deliberately LOWER than the 600 s default set above:
+#     fail fast on a stalled socket instead of hanging ten minutes, then retry.
+#   * `--resume-retries` restarts the transfer from where it stopped rather
+#     than from zero, which is the only thing that makes a 664 MB file
+#     realistic on this link.
+# The pip cache mount already persists COMPLETED wheels between builds, so a
+# failed build never re-downloads what it had finished.
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip install --upgrade pip \
+    && if [ "$GPU" = "1" ]; then \
+        echo "Building GPU image: torch from $TORCH_CUDA_INDEX"; \
+        pip install torch torchvision --index-url "$TORCH_CUDA_INDEX" \
+            --timeout 120 --retries 15 --resume-retries 10; \
+    else \
+        echo "Building CPU image: torch from the CPU index"; \
+        pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu \
+            --timeout 120 --retries 15; \
+    fi
+
+COPY requirements.txt ./
+# Substitutions that turn the bare-metal requirements into container ones, so
+# requirements.txt stays the single source of truth rather than drifting against
+# a parallel requirements-docker.txt:
+#   opencv-python   -> opencv-python-headless  no X server in a container
+#   onnxruntime-gpu -> onnxruntime             ONLY on a CPU build (GPU=0)
+RUN --mount=type=cache,target=/root/.cache/pip \
+    sed -i 's/^opencv-python/opencv-python-headless/' requirements.txt \
+    && if [ "$GPU" != "1" ]; then \
+         sed -i 's/^onnxruntime-gpu.*/onnxruntime>=1.19.0,<2/' requirements.txt; \
+       fi \
+    # Same slow-link hardening as the torch step above — this pulls paddlepaddle,
+    # onnxruntime-gpu, opencv and insightface, several of them 100 MB+.
+    && pip install -r requirements.txt --timeout 120 --retries 15 --resume-retries 10 \
+    # The sed above only rewrites the DIRECT requirement. insightface declares a
+    # dependency on opencv-python, so pip pulls the GUI build straight back in
+    # and the image ends up with BOTH distributions installed — they ship the
+    # same `cv2` package, so it is ~120 MB of duplicate native libraries and an
+    # ambiguity about which one actually loads.
+    # Uninstall BOTH before reinstalling headless: they overwrite each other's
+    # files, so removing just one can strip shared objects the survivor needs.
+    && pip uninstall -y opencv-python opencv-python-headless \
+    && pip install --no-cache-dir opencv-python-headless \
+    && python -c "import cv2; print('cv2', cv2.__version__)" \
+    # EXACTLY the same trap as opencv above, and it is what made ArcFace silently
+    # run on the CPU on the first GPU build of this image. insightface declares a
+    # dependency on `onnxruntime` (the CPU build), so pip installs our
+    # onnxruntime-gpu AND then pulls the CPU one in transitively. Both ship the
+    # same `onnxruntime` package, so the last one written wins: it overwrites
+    # libonnxruntime_providers_cuda.so, CUDAExecutionProvider disappears from
+    # get_available_providers(), and core/device.py correctly falls back to CPU.
+    # No exception, no warning - just a GPU box doing recognition at CPU speed.
+    # Uninstall BOTH before reinstalling, for the same reason as opencv: they
+    # overwrite each other's files, so removing only one strips shared objects
+    # the survivor still needs.
+    && if [ "$GPU" = "1" ]; then \
+         pip uninstall -y onnxruntime onnxruntime-gpu \
+         # Deliberately NOT --no-cache-dir (unlike the opencv line above):
+         # onnxruntime-gpu is ~250 MB and the BuildKit pip cache mount already
+         # holds it from the previous build. On a ~200 kB/s site link that is
+         # the difference between seconds and a 20-minute re-download.
+         && pip install "onnxruntime-gpu>=1.19.0,<2" --timeout 120 --retries 15 \
+         # Fail the BUILD if the CPU distribution is present in a GPU image.
+         # A build-time assert is the only place this is cheap to catch; by
+         # runtime it is a silent performance regression that looks like nothing.
+         && { ! pip show onnxruntime > /dev/null 2>&1; } \
+         && python -c "import onnxruntime as ort; print('onnxruntime-gpu', ort.__version__, ort.get_available_providers())"; \
+       fi
+
+# ── Stage 2: runtime ────────────────────────────────────────────────────────
+FROM python:3.11-slim-bookworm AS runtime
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PATH="/opt/venv/bin:$PATH" \
+    DEBIAN_FRONTEND=noninteractive
+
+# Runtime shared libraries only — no compiler. libgl1 + libglib2.0-0 are what
+# OpenCV links against; the X11 libs the previous single-stage image installed
+# (libsm6, libxext6, libxrender1) are only needed by the non-headless build of
+# opencv-python, which this image no longer installs.
+# ffmpeg is NOT needed from apt: event-clip encoding uses the binary bundled
+# inside the imageio-ffmpeg wheel.
+RUN echo 'Acquire::ForceIPv4 "true";' > /etc/apt/apt.conf.d/99force-ipv4 \
+    && for i in 1 2 3 4 5 6; do \
+         apt-get update && apt-get install -y --no-install-recommends \
+           -o Acquire::Retries=3 \
+           -o Acquire::http::Timeout=20 \
+           libgl1 libglib2.0-0 \
+         && break; \
+         echo "apt attempt $i failed; retrying in $((i * 5))s"; \
+         sleep $((i * 5)); \
+       done \
+    && dpkg -s libglib2.0-0 >/dev/null \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=builder /opt/venv /opt/venv
+
+WORKDIR /app
+COPY . .
+
+EXPOSE 8000
+
+# Runs as root deliberately: docker-compose.yml bind-mounts ./backend,
+# ./data/embeddings and ./data/faces from the host, and the container must be
+# able to write face crops and event clips into them regardless of the host
+# directories' ownership. Dropping privileges here would need a uid that
+# matches the host's, which cannot be known at build time.
+ENV PYTHONPATH=/app/backend:/app/vision:/app
+CMD ["uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "8000"]

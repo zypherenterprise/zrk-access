@@ -1,0 +1,10 @@
+[Unit]
+Description=Restart Ollama if its HTTP API stops answering
+After=network-online.target ollama.service
+Wants=ollama.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/ollama-watchdog.sh
+# Root so we can systemctl restart ollama. The probe itself is local loopback.
+User=root

@@ -1,0 +1,33 @@
+# ZRK Access vision image. Upper bounds are deliberate: a later rebuild should
+# install the stack that was tested, not whatever pip considers newest.
+#
+# torch and torchvision are NOT listed here. Dockerfile.backend installs them
+# from the CUDA (or CPU) index before this file, and a second install from
+# PyPI would replace that build.
+
+fastapi>=0.115.0,<0.142
+uvicorn[standard]>=0.34.0,<0.54
+python-dotenv>=1.0.0,<2
+pydantic>=2.10.0,<3
+python-multipart>=0.0.18,<0.1
+
+numpy>=1.26.0,<2.5
+opencv-python>=4.10.0,<5.1
+onnxruntime-gpu>=1.19.2,<1.21
+insightface>=0.7.3,<1.1
+ultralytics>=8.3.0,<8.5
+supervision>=0.25.0,<0.27
+
+# Plate OCR. Optional at runtime (missing packages become a no-read detector),
+# but the image should contain them. Stay below paddlepaddle 3.3 (oneDNN bug).
+paddlepaddle>=3.0.0,<3.3
+paddleocr>=3.0.0,<3.3
+
+psycopg[binary]>=3.2.0,<3.4
+psycopg-pool>=3.2.0,<3.4
+
+bcrypt>=4.0.0,<6
+itsdangerous>=2.2.0,<3
+requests>=2.32.0,<3
+imageio-ffmpeg>=0.5.0,<0.7
+qrcode>=7.4.0,<8.1

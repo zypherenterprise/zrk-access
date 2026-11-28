@@ -1,0 +1,18 @@
+[Unit]
+Description=ZRK Access door access-control stack
+Documentation=file:///opt/visionAI/README.md
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Override this path when installing (see scripts/install-host-autostart.sh).
+WorkingDirectory=/opt/visionAI
+ExecStart=/usr/bin/docker compose up -d --remove-orphans
+ExecStop=/usr/bin/docker compose stop
+TimeoutStartSec=0
+
+[Install]
+WantedBy=multi-user.target

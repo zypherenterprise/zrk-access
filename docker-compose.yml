@@ -1,0 +1,436 @@
+# ZRK Access — GPU-accelerated stack (backend + frontend), multi-RTSP-camera
+#
+# The GPU (RTX 3080, 10 GB) is SHARED — with the captioning VLM (Ollama), with
+# rustdesk's remote-desktop encoder, and with the host's own desktop session.
+# ~3.0 GB is already spoken for before this stack starts. See the VRAM budget
+# block in the backend service's environment: both of this process's allocators
+# are capped so that stays true as cameras are added.
+#
+#   ./deploy.sh                        # recommended: build, swap, wait for healthy
+#   docker compose up -d               # restart with new env (no rebuild)
+#   docker compose up -d --build       # rebuild images (Dockerfile/requirements changed)
+#   docker compose ps                  # health status of both services
+#   docker compose logs -f vision
+#   docker compose down
+#
+# ── Where configuration lives ───────────────────────────────────────────────
+# TWO layers, and the split is deliberate:
+#
+#   .env (gitignored, per-site)  — secrets, the ESP's address, timezone, and
+#     anything that differs between deployments. Copy .env.example to .env on a
+#     new machine and fill it in. `env_file:` below injects the whole file.
+#
+#   environment: (this file)     — the tuned vision constants. They are measured
+#     values with a rationale in the comments, not per-site preferences, so they
+#     are pinned here rather than left to a .env an operator might not have.
+#
+# `environment:` overrides `env_file:` for the same key, so a tuned constant
+# always wins over a stray copy in .env. Historically EVERY key was a literal
+# here, which made .env silently dead: an operator could edit .env, restart, and
+# see nothing change. Site config now genuinely comes from .env.
+#
+# The three SESSION_SECRET/ADMIN_PASS/APP_PIN lines use `${VAR:?message}`, so
+# `docker compose up` REFUSES TO START with a clear error when they are unset.
+# That is intentional: this stack opens a physical door, and the previous
+# committed default secret meant anyone with a copy of the repo could forge an
+# admin session cookie against any deployment.
+
+# Log rotation — without this the json-file driver grows without bound. This
+# backend prints per-pass diagnostics ([Perf], near-miss, [ESP]) on a 24/7 gate,
+# so an un-rotated log is a disk-full outage several months after install, with
+# no other symptom. 10 MB x 5 files caps each service at 50 MB.
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: ${VISION_PG_CONTAINER:-visionai-postgres}
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-zrk_vision}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-zrk-vision}
+    volumes:
+      - visionai_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${POSTGRES_USER:-zrk_vision} -d ${POSTGRES_DB:-zrk-vision}",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    # Not published by default — only the backend container needs it.
+    # Uncomment to reach compose Postgres from a host-side migrator/tooling:
+    # ports:
+    #   - "5432:5432"
+
+  vision:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+      args:
+        # 1 = CUDA image (torch cu124 + onnxruntime-gpu), 0 = CPU image.
+        # Set VISIONAI_GPU=0 in .env on a site with no NVIDIA card — the
+        # runtime env below degrades to CPU on its own, but a CPU-only box
+        # should not carry ~2.5 GB of CUDA wheels it can never use.
+        GPU: ${VISIONAI_GPU:-1}
+      # Use the host resolver during build. Docker's default 127.0.0.11
+      # often cannot reach the site DNS the host itself uses, which shows
+      # up as 12 minutes of `Temporary failure resolving 'deb.debian.org'`
+      # then `Unable to locate package libgl1`. No effect on the running
+      # container — this is build-time only. Linux production only;
+      # Docker Desktop ignores it.
+      network: host
+    image: visionai-backend
+    container_name: ${VISION_CONTAINER:-visionai-backend}
+    restart: unless-stopped
+    logging: *default-logging
+    # Reap zombie processes. imageio-ffmpeg spawns an ffmpeg child per event
+    # clip; as PID 1, uvicorn does not reap them, so they accumulate as zombies
+    # on a busy gate until the process table is exhausted.
+    init: true
+    # Camera threads and the clip recorder need a moment to close cleanly;
+    # the 10s default can truncate an in-flight clip encode on redeploy.
+    stop_grace_period: 30s
+    # Not published. Office screens are Next.js routes. This process is only
+    # reached by the frontend container (video, recognition, relay pulse,
+    # camera probe, captions, and the SpeedFace TCP worker). Host port 8000
+    # is published on the frontend service and lands on Next.js, which
+    # forwards /iclock to this container.
+    # Per-site configuration: secrets, ESP address, caption settings. See
+    # .env.example for the full annotated list.
+    env_file:
+      # required: false so that a MISSING .env fails on the SESSION_SECRET
+      # interpolation below (which explains what to do) rather than on a bare
+      # "no such file or directory" from the env_file loader.
+      - path: .env
+        required: false
+    environment:
+      # ── Required secrets — compose refuses to start if these are unset ────
+      # Generate the secret with:  openssl rand -hex 32
+      SESSION_SECRET: ${SESSION_SECRET:?set SESSION_SECRET in .env (openssl rand -hex 32) - an unset or shared secret lets anyone forge an admin cookie and open the door}
+      ADMIN_PASS: ${ADMIN_PASS:?set ADMIN_PASS in .env - do not ship the default}
+      APP_PIN: ${APP_PIN:?set APP_PIN in .env (4-6 digits) - seeds the kiosk PIN on first run}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@zrkgroup.com}
+      ADMIN_USER: ${ADMIN_USER:-admin}
+      COOKIE_SECURE: ${COOKIE_SECURE:-0}
+      # PostgreSQL — required. Default reaches the compose `postgres` service.
+      # On Windows bare metal, set DATABASE_URL in .env to a host Postgres URL
+      # (see .env.example); that overrides this default via env_file, except
+      # environment: wins — so keep the ${DATABASE_URL:-...} form so .env can
+      # still replace it.
+      DATABASE_URL: ${DATABASE_URL:-postgresql://${POSTGRES_USER:-zrk_vision}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-zrk-vision}}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      # Container clock. Access-log timestamps are stored UTC, but a matching
+      # container TZ makes `docker compose logs` line up with the wall clock an
+      # operator is reading them against.
+      TZ: ${TZ:-UTC}
+      # Container-correct default that differs from the code default. Ollama
+      # runs as a HOST process, so the in-code 127.0.0.1 would point at this
+      # container (nothing listening) rather than the host. Overridable from
+      # .env for a remote GPU box.
+      VISION_CAPTION_URL: ${VISION_CAPTION_URL:-http://host.docker.internal:11434}
+
+      # ── Tuned vision constants (see header: pinned, not per-site) ─────────
+      # ── GPU ──────────────────────────────────────────────────────────────
+      # ArcFace (ONNX Runtime) and the fire/plate YOLO detectors run on the
+      # GPU. YuNet does NOT and cannot: it is cv2.FaceDetectorYN, i.e. OpenCV's
+      # DNN module, and the pip opencv wheels are built without CUDA. It stays
+      # the largest single CPU cost per frame — see CLAUDE.md.
+      #
+      # Both keys fall back to CPU on their own when no usable card is present
+      # (core/device.py checks compute capability AND that the installed torch
+      # actually ships kernels for this arch), so leaving these set on a
+      # machine whose GPU dies degrades to CPU rather than to a locked door.
+      VISION_DEVICE: ${VISION_DEVICE:-cuda}
+      ONNX_PROVIDER: ${ONNX_PROVIDER:-CUDA}
+      # ── VRAM budget: this card is SHARED, and not only with the VLM ───────
+      # Measured on the deployment host (RTX 3080, 10240 MiB total), idle:
+      #
+      #   ollama llama-server (moondream)   2334 MiB   the captioning VLM
+      #   rustdesk                           273 MiB   REMOTE ADMIN - see below
+      #   Xorg + gnome-shell + VS Code      ~320 MiB   desktop, and it VARIES
+      #   ------------------------------------------
+      #   baseline                          3019 MiB  -> ~7.2 GB free
+      #
+      # ⚠️ rustdesk holds a CUDA context for hardware video encoding, and it is
+      # how this box is administered remotely. Starving the GPU can cost you the
+      # remote session along with the inference — leave real headroom, and do
+      # not treat "free VRAM" as the backend's to consume.
+      #
+      # The caps below are sized for what the models actually need, not for
+      # what fits: ArcFace is a 13 MB model on 112x112 inputs (768 MB of arena
+      # is generous), and fire+plate YOLO run one at a time under
+      # YOLO_MODEL_LOCK (0.20 x 10240 = ~2048 MiB). Worst case with CUDA
+      # contexts is ~3.6 GB, leaving ~3.6 GB spare on top of the baseline.
+      # Phase 2 (YuNet as an ORT session) will want some of that ORT arena.
+      #
+      # The rule that keeps this safe as cameras are ADDED: VRAM must scale
+      # with (model count x fixed batch), never with camera count. Models are
+      # process-wide singletons shared by every CameraWorker — do not
+      # reintroduce per-camera model instances.
+      #
+      # NOTE VISION_TORCH_MEM_FRACTION is a fraction of the WHOLE CARD, so it
+      # must be re-derived if this ever moves to a different GPU.
+      VISION_ORT_GPU_MEM_MB: "768"
+      VISION_TORCH_MEM_FRACTION: "0.20"
+      # ORT >=1.19 defaults to EXHAUSTIVE cuDNN algo search: large transient
+      # workspaces and a multi-second stall on the first inference — which is
+      # the moment the first person walks up to the gate.
+      VISION_ORT_CONV_ALGO: HEURISTIC
+      VISION_ENABLE_YOLO: "0"
+      # Detection geometry — aspect-correct 16:9 (was 640×480 4:3). Faces align
+      # from the undistorted original at this size; ~1.5× face pixels vs 640 for
+      # more range at the gate. Measured ~39 ms/frame full pipeline on the i7-7700.
+      # NOTE: changing this AFTER enrolling shifts embeddings (~0.12 cos) — re-enrol
+      # if you change it. yunet + pipeline + register all read this single value.
+      INFER_WIDTH: "960"
+      INFER_HEIGHT: "540"
+      # Recognition-rate pump: aggregate ~12.5 Hz (6.25/camera on two cameras).
+      # aggregate rate = 1/(MIN_INTERVAL × FRAME_SKIP); duty ≈ rate × 39 ms ≈ 49%
+      # both-cameras-active at 960×540 — safe headroom. Raise these back up if CPU
+      # saturates; lower CAMERA_INFER_STAGGER (default 0.05 = 20 Hz cap) to go higher.
+      INFERENCE_MIN_INTERVAL: "0.08"
+      INFERENCE_FRAME_SKIP: "1"
+      # Thread caps. These were "stop ONNX starving the feed" on the CPU-only
+      # box; with detection on the GPU the trade-off INVERTS — RTSP decode,
+      # resize and JPEG encode are now essentially the only CPU work left, and
+      # these numbers set the ceiling on how many cameras can be streamed.
+      # OMP stays modest (it now only serves the CPU fallback path and PaddleOCR)
+      # while OpenCV, which does the per-camera feed work, gets more.
+      # Raise VISION_CV2_THREADS toward (cores - 1) as cameras are added.
+      OMP_NUM_THREADS: "${OMP_NUM_THREADS:-4}"
+      VISION_CV2_THREADS: "${VISION_CV2_THREADS:-6}"
+      # Encode at full rate only for cameras someone is actually watching;
+      # idle cameras fall back to STREAM_IDLE_FPS. The kiosk (/monitor) is a
+      # second, higher tier (STREAM_LIVE_*) so opening the dashboard does not
+      # put every camera card on the full-resolution bill. Set
+      # STREAM_IDLE_AFTER_SECS=0 to restore always-on preview encoding.
+      STREAM_IDLE_AFTER_SECS: "10"
+      # Pinned rather than left at 0 ("follow LOG_CLIP_FPS"). That default made
+      # sense while the two were both 4; with clips now at 12 fps it would have
+      # silently pushed every UNWATCHED camera to 12 fps encoding and undone the
+      # saving above. An idle camera still encodes fast enough to give an event
+      # clip usable motion, and _clip_playback_fps() measures the rate actually
+      # achieved, so a clip recorded at this floor plays at correct speed rather
+      # than 2x fast.
+      STREAM_IDLE_FPS: "${STREAM_IDLE_FPS:-6}"
+      # Event-clip recording (per camera activity window). Frames are sampled
+      # from the already-encoded stream JPEGs above, so idle/dashboard
+      # STREAM_MAX_WIDTH/STREAM_JPEG_QUALITY size clips unless the kiosk is
+      # open (then STREAM_LIVE_* applies for that camera). Clip fps is capped
+      # by whatever the encoder is producing: asking for more than that just
+      # yields the same JPEG twice, which ClipRecorder.feed() drops.
+      # Memory cost per recording camera is LOG_CLIP_FPS x LOG_CLIP_MAX JPEGs
+      # held in RAM (12 x 15 = 180 frames, ~15 MB at 960px/q72) — the reason to
+      # think before raising fps and duration together.
+      LOG_CLIP_ENABLED: "1"
+      LOG_CLIP_FPS: "${LOG_CLIP_FPS:-12}"
+      LOG_CLIP_PREROLL: "2.0"
+      LOG_CLIP_COOLDOWN: "2.5"
+      LOG_CLIP_MAX: "15.0"
+      LOG_CLIP_RETENTION_DAYS: "14"
+      # Live-view path only — decoupled from INFER_WIDTH/HEIGHT, so changing
+      # these does NOT touch recognition geometry and needs no re-enrol.
+      #
+      # Two watched rates. STREAM_TARGET_* is the dashboard / dialog preview
+      # (cheap: 960px @ 10 fps). STREAM_LIVE_* is the kiosk: capture width,
+      # higher JPEG quality, 25 fps — paid only while /monitor is fetching
+      # `?view=live`. Detection moved off the CPU, so the cores ArcFace and
+      # YOLO used to occupy now pay for that kiosk path.
+      #
+      # WARNING: the GPU did NOT widen the network link. Dial STREAM_LIVE_*
+      # back in .env, per site, no rebuild, if the Wi-Fi hop is the bottleneck.
+      # A camera also cannot stream faster than it films.
+      STREAM_MAX_WIDTH: "${STREAM_MAX_WIDTH:-960}"
+      STREAM_JPEG_QUALITY: "${STREAM_JPEG_QUALITY:-72}"
+      STREAM_TARGET_FPS: "${STREAM_TARGET_FPS:-10}"
+      STREAM_LIVE_MAX_WIDTH: "${STREAM_LIVE_MAX_WIDTH:-1280}"
+      STREAM_LIVE_JPEG_QUALITY: "${STREAM_LIVE_JPEG_QUALITY:-82}"
+      STREAM_LIVE_FPS: "${STREAM_LIVE_FPS:-25}"
+      # Max stale frames drained per read. The drain stops at the live edge
+      # automatically (see CAPTURE_DRAIN_FRESH_SECS in backend/main.py), so
+      # this is a depth cap for how much backlog one read() call can clear.
+      # Raised from 6: a Wi-Fi stall can buffer well over 6 frames before the
+      # link recovers, and each frame here is a cheap already-received grab,
+      # not a fresh decode wait — a deeper cap catches the feed up to live
+      # faster after a stall instead of trickling back over several reads.
+      CAPTURE_BUFFER_FLUSH: "12"
+      # Back to the stock gate. 0.36/0.03 was a workaround for the enrol-vs-live
+      # squash mismatch, which the align-from-original fix removed (enrolment
+      # and live embeddings now measure cosine 1.0000 for the same face). On a
+      # door, a 0.03 margin is a real false-accept risk — two people separated
+      # by 0.03 cosine would still open it. Do NOT lower these to compensate for
+      # a stale gallery: re-enrol instead (see the geometry warning at startup).
+      VISION_SIMILARITY_THRESHOLD: "0.40"
+      VISION_SIMILARITY_MARGIN: "0.05"
+      VISION_ENROLL_CONFLICT_THRESHOLD: "0.40"
+      # All 9 bins stay in the wizard. Corners accept a small turn+chin
+      # (DIAG_CLOSE_AFTER=0) so they do not exhaust people.
+      VISION_ENROLL_PITCH_REL_MIN: "0.028"
+      VISION_ENROLL_PITCH_REL_DIAG_MIN: "0.012"
+      VISION_ENROLL_YAW_DIAG_MIN: "0.06"
+      VISION_ENROLL_PITCH_UP_SLACK: "0.04"
+      VISION_ENROLL_YAW_DIAG_SLACK: "0.06"
+      VISION_ENROLL_UP_CLOSE_AFTER: "1"
+      VISION_ENROLL_DIAG_CLOSE_AFTER: "0"
+      VISION_ENROLL_WIZARD_UP_MIN_DET_CONF: "0.55"
+      VISION_ENROLL_WIZARD_UP_MIN_SCORE: "0.66"
+      VISION_ENROLL_WIZARD_UP_MIN_SHARPNESS: "88"
+      CAPTURE_MIN_ENROLL_SCORE: "0.82"
+      CAPTURE_BLUR_THRESHOLD: "120"
+      CAPTURE_MIN_ALIGNED_SHARPNESS: "130"
+      CAPTURE_MIN_BBOX_WIDTH: "72"
+      CAPTURE_MIN_BBOX_HEIGHT: "80"
+      CAPTURE_MIN_DET_CONF: "0.88"
+      FACE_MIN_DET_CONF: "0.88"
+      MISSING_CAPTURE_INTERVAL: "1.5"
+      # Detection strictness. 0.50 was needed when inference ran at 640x480 and
+      # a distant head was ~12 px; at 960x540 the same head is ~1.5x bigger and
+      # clears 0.65 on its own. Leaving it at 0.50 only bought false boxes on
+      # foliage/bark, which then became "Unknown person" rows and empty clips.
+      YUNET_SCORE_THRESHOLD: "0.65"
+      # OFF. With a 1280x720 capture, zoom 2.0 crops 640x360 and then the infer
+      # resize UPSCALES it to 960x540 — pure interpolation that adds no detail,
+      # amplifies H.264 noise into face-like texture, softens real faces (lower
+      # match scores) and blinds the camera to anyone off-centre. It only made
+      # sense while inference ran at 640x480. Raise it above 1.0 ONLY if the
+      # capture resolution is well above the infer size.
+      VISION_INFER_ZOOM: "1.0"
+      # Scaled with the infer size (48 was tuned at 640x480) so the refine path
+      # still triggers at the same real-world face distance.
+      VISION_SMALL_FACE_SIDE: "72"
+      # Grow galleries from the real gate viewpoint (review = admin approves).
+      VISION_AUGMENT_ENABLED: "1"
+      VISION_AUGMENT_MODE: "review"
+      ENROLL_EVAL_INTERVAL: "3.5"
+      VISION_MAX_EMBEDDINGS_PER_PERSON: "12"
+      VISION_RECOG_MODEL: "buffalo_sc"
+    extra_hosts:
+      # Required on Linux for host.docker.internal (VISION_CAPTION_URL in .env);
+      # a no-op on Docker Desktop, which already provides it.
+      - "host.docker.internal:host-gateway"
+    volumes:
+      # ── Source packages, mounted READ-ONLY ────────────────────────────────
+      # The image bakes these in via `COPY . .`; the mounts exist so a `git pull`
+      # takes effect on `docker compose restart vision` without a rebuild.
+      # :ro because nothing writes to them — it stops the container creating
+      # root-owned files in your working tree.
+      # All detector/recognition packages live under vision/ (PYTHONPATH).
+      - ./vision:/app/vision:ro
+      # backend/ is READ-WRITE and cannot be :ro — captured_faces/, clips/
+      # and profiles/ all live inside it (Postgres holds the relational
+      # state). This is also why `./backend` is what you back up alongside
+      # the pg_dump (see scripts/backup.sh).
+      - ./backend:/app/backend
+      # Data / models
+      - ./data/embeddings:/app/data/embeddings
+      - ./data/faces:/app/data/faces
+      # Deliberately NOT :ro. The weights are committed and nothing should write
+      # here, but core/utils.py::download_if_missing and the lazily-loaded fire
+      # detector both touch this path on first use, and a read-only mount would
+      # turn a recoverable "model missing" into an unrelated-looking EROFS.
+      - ./models:/app/models
+    healthcheck:
+      # /api/status is unauthenticated by design (see backend/auth.py's
+      # path_requires_auth), so this needs no credentials. Uses python rather
+      # than curl/wget, neither of which is in the slim base image.
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/status', timeout=5).status == 200 else 1)"]
+      interval: 30s
+      timeout: 10s
+      # First-boot model load (ArcFace + YuNet) takes a while on a cold CPU box;
+      # start_period keeps those attempts from counting as failures.
+      start_period: 120s
+      retries: 3
+    depends_on:
+      postgres:
+        condition: service_healthy
+    deploy:
+      resources:
+        reservations:
+          devices:
+            # Requires nvidia-container-toolkit on the HOST:
+            #   sudo apt install -y nvidia-container-toolkit
+            #   sudo nvidia-ctk runtime configure --runtime=docker
+            #   sudo systemctl restart docker
+            # Verify with:
+            #   docker compose exec vision python -c \
+            #     "import torch;print(torch.cuda.is_available(), torch.cuda.get_device_name(0))"
+            #
+            # On a host WITHOUT a GPU this reservation makes the stack refuse
+            # to start. That is the intended trade: a GPU deployment silently
+            # falling back to CPU is the failure mode this whole change exists
+            # to prevent, and it is invisible until the gate is slow. Build
+            # with VISIONAI_GPU=0 and comment this block out for a CPU site.
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+        limits:
+          # `restart: unless-stopped` only recovers from a CRASH. A memory limit
+          # is what turns a slow leak into a bounded restart instead of the OOM
+          # killer taking down the whole host (including the frontend and any
+          # other service on the box). Raise it if the container is being killed
+          # under normal load — check `docker compose events` for "oom".
+          memory: ${BACKEND_MEM_LIMIT:-4g}
+          # NOTE: deliberately NO cpus limit here. Docker rejects a cpus value
+          # greater than the host's core count outright ("Range of CPUs is from
+          # 0.01 to N.00"), so a number tuned for the 4-core deployment box would
+          # make the stack fail to start on a smaller machine — a bad trade for a
+          # limit that buys little. CPU is already bounded where it actually
+          # matters, by OMP_NUM_THREADS above (ONNX/OpenCV thread caps). Set
+          # BACKEND_CPU_LIMIT in .env and add `cpus:` here if you need a hard cap
+          # on a shared host.
+
+  frontend:
+    build:
+      context: ./frontend
+      network: host
+      args:
+        # Optional lower-latency live view: have the browser fetch video frames
+        # straight from the backend's published port instead of through the
+        # Next.js proxy. Set NEXT_PUBLIC_STREAM_URL in .env to the address
+        # BROWSERS use to reach this host (e.g. http://192.168.1.50:8000), then
+        # rebuild — NEXT_PUBLIC_* is baked at build time, not read at runtime.
+        NEXT_PUBLIC_STREAM_URL: ${NEXT_PUBLIC_STREAM_URL:-}
+    image: visionai-frontend
+    container_name: ${VISION_WEB_CONTAINER:-visionai-frontend}
+    restart: unless-stopped
+    logging: *default-logging
+    init: true
+    ports:
+      - "${FRONTEND_BIND:-0.0.0.0}:${WEB_PORT:-3000}:3000"
+      # Reader Cloud Server uses READER_PORT (8000 on the main install,
+      # 2800 on staging). It lands on Next.js, which forwards /iclock.
+      - "${FRONTEND_BIND:-0.0.0.0}:${READER_PORT:-8000}:3000"
+    environment:
+      BACKEND_URL: http://vision:8000
+      # Same secret the vision process uses, so a cookie signed here is accepted there.
+      SESSION_SECRET: ${SESSION_SECRET:?set SESSION_SECRET in .env (openssl rand -hex 32)}
+      DATABASE_URL: ${DATABASE_URL:-postgresql://${POSTGRES_USER:-zrk_vision}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-zrk-vision}}
+      TZ: ${TZ:-UTC}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      vision:
+        # Wait for the vision service to answer /api/status, not merely to have
+        # been created. Starting the frontend while models are still loading
+        # makes the first dashboard load fail.
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://127.0.0.1:3000/login', r => process.exit(r.statusCode < 500 ? 0 : 1)).on('error', () => process.exit(1))"]
+      interval: 30s
+      timeout: 10s
+      start_period: 30s
+      retries: 3
+
+volumes:
+  visionai_pgdata:
+

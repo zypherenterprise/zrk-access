@@ -1,0 +1,16 @@
+{
+  "name": "vision-ai",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ZRK Access — run backend + frontend with one command",
+  "scripts": {
+    "dev": "concurrently -k -n backend,frontend -c cyan,magenta \"npm run dev:backend\" \"npm run dev:frontend\"",
+    "dev:backend": "node scripts/dev-backend.mjs",
+    "dev:frontend": "npm --prefix frontend run dev",
+    "dev:hrm": "node scripts/dev-backend.mjs --hrm",
+    "typecheck": "npm --prefix frontend run typecheck"
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.1"
+  }
+}

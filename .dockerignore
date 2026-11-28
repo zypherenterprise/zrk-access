@@ -1,0 +1,64 @@
+# Backend build context (repo root) — keep it lean.
+.git
+.gitignore
+**/__pycache__/
+**/*.pyc
+*.log
+*.md
+docs/
+tasks.txt
+CLAUDE.md
+
+# Frontend is built by its own image; exclude its heavy artefacts here.
+frontend/
+node_modules
+
+# Local Python envs
+.venv
+venv
+env
+
+# Runtime / biometric data — volume-mounted or generated at runtime, never needed
+# in the image. Excluding them keeps the final `COPY . .` layer cache-stable.
+data/embeddings/
+data/faces/
+backend/captured_faces/
+backend/vision_ai.db
+*.db
+*.db-wal
+*.db-shm
+
+# ML model weights — mounted as a volume in docker-compose.yml
+models/
+
+# ── Training data and training output — NEVER part of the runtime image ─────
+# These are the single biggest build-speed lever in this repo. `datasets/` alone
+# is ~7.3 GB and `fire_demo/` ~119 MB; without these lines Docker uploads all of
+# it to the daemon as build context on EVERY build, before the first instruction
+# runs. Nothing under them is imported at runtime — the fire model ships as
+# committed weights in models/fire/, and the scripts that read datasets/ are
+# developer tools run on a training box, not in the container.
+datasets/
+runs/
+fire_demo/
+
+# Arduino / ESP32 firmware (not used by the backend image)
+esp32/
+
+# Editor / OS
+.vscode
+.idea
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local secrets. Note compose still reads .env from the HOST for env_file/
+# interpolation — excluding it here only keeps it out of the image layers.
+.env
+.env.*
+
+# scripts/backup.sh output — biometric vectors + secrets, and potentially large
+backups/
+
+# Agent / tooling state
+.claude

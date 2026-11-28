@@ -1,0 +1,453 @@
+generator client {
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "linux-musl", "linux-musl-openssl-3.0.x"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model access_logs {
+  id            BigInt @id @default(autoincrement())
+  name          String
+  authorized    Int    @default(0)
+  confidence    Float  @default(0.0) @db.Real
+  gate          String @default("Main Entrance")
+  timestamp     String
+  access_status String @default("authorized")
+  face_image    String @default("")
+  camera_id     Int?
+  zone_name     String @default("")
+  employee_key  String @default("")
+  clip_id       Int?
+  source        String @default("camera")
+  zone_id       Int?
+
+  @@index([source], map: "idx_access_logs_source")
+  @@index([camera_id], map: "idx_logs_camera")
+  @@index([camera_id, timestamp], map: "idx_logs_camera_ts")
+  @@index([clip_id], map: "idx_logs_clip")
+  @@index([employee_key], map: "idx_logs_person")
+  @@index([access_status], map: "idx_logs_status")
+  @@index([access_status, timestamp], map: "idx_logs_status_ts")
+  @@index([timestamp], map: "idx_logs_ts")
+}
+
+model access_points {
+  id            BigInt @id @default(autoincrement())
+  name          String
+  zone_id       Int?
+  controller    String
+  hrm_device_id Int?
+  relay_id      Int?
+  created_at    String
+  updated_at    String
+}
+
+model alerts {
+  id          BigInt @id @default(autoincrement())
+  type        String
+  severity    String @default("medium")
+  description String
+  gate        String @default("")
+  timestamp   String
+  dismissed   Int    @default(0)
+
+  @@index([dismissed, timestamp(sort: Desc)], map: "idx_alerts_open")
+  @@index([timestamp], map: "idx_alerts_ts")
+}
+
+model app_notifications {
+  id          BigInt @id @default(autoincrement())
+  recipient   String
+  type        String
+  title       String
+  message     String @default("")
+  entity_type String @default("")
+  entity_id   String @default("")
+  is_read     Int    @default(0)
+  created_at  String
+
+  @@index([recipient, is_read], map: "idx_app_notifications_recipient")
+}
+
+model cameras {
+  id              BigInt  @id @default(autoincrement())
+  name            String
+  location        String  @default("")
+  gate_label      String  @default("Main Entrance")
+  device_id       String  @default("")
+  zone_name       String  @default("")
+  status          String  @default("online")
+  last_seen       String  @default("")
+  created_at      String
+  rtsp_url        String?
+  detection_mode  String  @default("face")
+  face_enabled    Int     @default(1)
+  fire_enabled    Int     @default(0)
+  vehicle_enabled Int     @default(0)
+  lifter_enabled  Int     @default(0)
+  detection_roi   String  @default("")
+  relay_id        Int?
+  auth_mode       String  @default("camera_relay")
+  access_point_id Int?
+  active          Int     @default(1)
+  zone_id         Int?
+}
+
+model clips {
+  id             BigInt @id @default(autoincrement())
+  camera_id      Int?
+  start_ts       String
+  end_ts         String @default("")
+  duration_ms    Int    @default(0)
+  frame_count    Int    @default(0)
+  path           String @default("")
+  poster         String @default("")
+  status         String @default("recording")
+  created_at     String
+  caption        String @default("")
+  caption_status String @default("pending")
+  caption_model  String @default("")
+  caption_ms     Int    @default(0)
+  hazard_flags   String @default("")
+
+  @@index([caption_status], map: "idx_clips_caption")
+  @@index([start_ts], map: "idx_clips_start")
+  @@index([status, start_ts(sort: Desc)], map: "idx_clips_status_start")
+}
+
+model employee_designations {
+  employee_name String @id
+  designation   String @default("")
+  updated_at    String
+}
+
+model employee_zones {
+  employee_name String
+  zone_id       Int
+  assigned_at   String
+
+  @@id([employee_name, zone_id])
+}
+
+model hrm_access_schedules {
+  id          BigInt @id @default(autoincrement())
+  zone_id     Int?   @unique
+  name        String @default("Access hours")
+  always_open Int    @default(1)
+  days_json   String @default("{}")
+  zk_tz_id    Int    @default(1)
+  created_at  String
+  updated_at  String
+}
+
+model hrm_attendance_punches {
+  id              BigInt  @id @default(autoincrement())
+  employee_id     Int?
+  device_id       Int
+  raw_pin         String
+  punched_at      String
+  raw_verify_mode String?
+  created_at      String
+
+  @@unique([device_id, raw_pin, punched_at])
+  @@index([employee_id, punched_at], map: "idx_hrm_punches_emp")
+}
+
+model hrm_attendance_records {
+  id           BigInt  @id @default(autoincrement())
+  employee_id  Int
+  date         String
+  check_in_at  String?
+  check_out_at String?
+  status       String  @default("INCOMPLETE")
+  created_at   String
+  updated_at   String
+
+  @@unique([employee_id, date])
+  @@index([date], map: "idx_hrm_attendance_date")
+}
+
+model hrm_device_backups {
+  id            BigInt  @id @default(autoincrement())
+  device_id     Int
+  serial_number String
+  storage_path  String
+  firmware      String?
+  fp_version    String?
+  byte_size     Int     @default(0)
+  note          String?
+  created_at    String
+
+  @@index([device_id], map: "idx_hrm_device_backups_device")
+}
+
+model hrm_device_commands {
+  id             BigInt  @id @default(autoincrement())
+  device_id      Int
+  command_string String
+  status         String  @default("PENDING")
+  result_message String?
+  created_at     String
+  sent_at        String?
+  updated_at     String
+
+  @@index([device_id, status], map: "idx_hrm_device_commands_pending")
+}
+
+model hrm_devices {
+  id             BigInt  @id @default(autoincrement())
+  serial_number  String  @unique
+  zone_id        Int?
+  lan_ip         String?
+  zk_port        Int     @default(4370)
+  zk_comm_key    Int     @default(0)
+  last_seen_at   String?
+  status         String  @default("OFFLINE")
+  firmware       String?
+  platform       String?
+  fp_version     String?
+  device_time_at String?
+  health_json    String?
+  last_health_at String?
+  last_punch_at  String?
+  model          String  @default("SpeedFace-V5L")
+  created_at     String
+  updated_at     String
+
+  @@index([zone_id], map: "idx_hrm_devices_zone")
+}
+
+model hrm_employee_device_sync {
+  employee_id Int
+  device_id   Int
+  last_ok_at  String?
+  last_error  String?
+  updated_at  String
+
+  @@id([employee_id, device_id])
+}
+
+model hrm_employees {
+  id                   BigInt  @id @default(autoincrement())
+  safe_name            String  @unique
+  employee_code        String  @unique
+  device_pin           String  @unique
+  status               String  @default("ACTIVE")
+  fingerprint_enrolled Int     @default(0)
+  fingerprint_template String?
+  face_enrolled        Int     @default(0)
+  face_template        String?
+  deleted_at           String?
+  created_at           String
+  updated_at           String
+
+  @@index([device_pin], map: "idx_hrm_employees_pin")
+  @@index([status], map: "idx_hrm_employees_status")
+}
+
+model hrm_enroll_sessions {
+  id          BigInt  @id @default(autoincrement())
+  employee_id Int
+  device_id   Int
+  fid         Int     @default(0)
+  status      String  @default("queued")
+  presses     Int     @default(0)
+  last_score  Int?
+  error       String?
+  command_id  Int?
+  started_by  String?
+  created_at  String
+  updated_at  String
+  expires_at  String
+
+  @@index([device_id, status], map: "idx_hrm_enroll_sessions_active")
+  @@index([employee_id, status], map: "idx_hrm_enroll_sessions_emp")
+}
+
+model hrm_shift_windows {
+  id               BigInt @id @default(autoincrement())
+  zone_id          Int?
+  name             String @default("Shift")
+  in_window_start  String
+  in_window_end    String
+  out_window_start String
+  created_at       String
+  updated_at       String
+
+  @@index([zone_id], map: "idx_hrm_shift_zone")
+}
+
+model lifter_access_logs {
+  id          BigInt @id @default(autoincrement())
+  lifter_id   Int?
+  tag_number  String @default("")
+  name        String @default("")
+  lifter_type String @default("")
+  decision    String @default("")
+  channel     String @default("")
+  confidence  Float  @default(0.0) @db.Real
+  agreement   Float  @default(0.0) @db.Real
+  reason      String @default("")
+  tag_image   String @default("")
+  scene_image String @default("")
+  camera_id   Int?
+  gate        String @default("")
+  zone_name   String @default("")
+  timestamp   String
+  zone_id     Int?
+
+  @@index([timestamp], map: "idx_lifter_access_logs_ts")
+}
+
+model lifter_zones {
+  lifter_id   Int
+  zone_id     Int
+  assigned_at String
+
+  @@id([lifter_id, zone_id])
+  @@index([zone_id], map: "idx_lifter_zones_zone")
+}
+
+model lifters {
+  id             BigInt @id @default(autoincrement())
+  tag_number     String
+  tag_normalized String @unique(map: "idx_lifters_tag")
+  qr_payload     String
+  name           String @default("")
+  lifter_type    String @default("")
+  status         String @default("active")
+  notes          String @default("")
+  photo_ext      String @default("")
+  created_at     String
+  updated_at     String
+
+  @@index([status], map: "idx_lifters_status")
+}
+
+model notification_settings {
+  event_type  String @id
+  send_in_app Int    @default(1)
+}
+
+model relays {
+  id            BigInt @id @default(autoincrement())
+  name          String
+  backend       String @default("hw584")
+  host          String @default("")
+  port          Int    @default(80)
+  path_port     String @default("30000")
+  channel       Int    @default(1)
+  hold_secs     Int    @default(5)
+  timeout_secs  Float  @default(1.5) @db.Real
+  enabled       Int    @default(1)
+  notes         String @default("")
+  last_test_at  String @default("")
+  last_test_ok  Int?
+  last_test_msg String @default("")
+  created_at    String
+  updated_at    String
+}
+
+model role_permissions {
+  role_id    Int
+  permission String
+
+  @@id([role_id, permission])
+}
+
+model roles {
+  id          BigInt @id @default(autoincrement())
+  name        String @unique
+  description String @default("")
+  created_at  String
+  updated_at  String
+}
+
+model shutters {
+  id                  BigInt @id @default(autoincrement())
+  camera_id           Int
+  name                String
+  quad                String @default("")
+  enabled             Int    @default(1)
+  open_threshold_secs Int    @default(0)
+  state               String @default("unknown")
+  state_since         String @default("")
+  last_alert_at       String @default("")
+  created_at          String
+  updated_at          String
+
+  @@index([camera_id], map: "idx_shutters_camera")
+}
+
+model system_settings {
+  key        String @id
+  value      String @default("")
+  updated_at String
+}
+
+model users {
+  id              BigInt @id @default(autoincrement())
+  email           String @unique
+  name            String @default("")
+  password_hash   String
+  bundle          String @default("viewer")
+  status          String @default("pending")
+  avatar_ext      String @default("")
+  session_version Int    @default(1)
+  created_at      String
+  reviewed_at     String @default("")
+  reviewed_by     String @default("")
+  last_login_at   String @default("")
+  role_id         Int?
+
+  @@index([status], map: "idx_users_status")
+}
+
+model vehicle_access_logs {
+  id               BigInt @id @default(autoincrement())
+  plate_number     String @default("")
+  plate_normalized String @default("")
+  decision         String @default("")
+  confidence       Float  @default(0.0) @db.Real
+  agreement        Float  @default(0.0) @db.Real
+  vehicle_id       Int?
+  owner_name       String @default("")
+  vehicle_type     String @default("")
+  reason           String @default("")
+  plate_image      String @default("")
+  scene_image      String @default("")
+  camera_id        Int?
+  gate             String @default("")
+  zone_name        String @default("")
+  timestamp        String
+  zone_id          Int?
+
+  @@index([timestamp], map: "idx_vehicle_access_logs_ts")
+}
+
+model vehicles {
+  id               BigInt @id @default(autoincrement())
+  plate_number     String
+  plate_normalized String @unique(map: "idx_vehicles_plate")
+  owner_name       String @default("")
+  vehicle_type     String @default("")
+  color            String @default("")
+  plate_format     String @default("")
+  status           String @default("active")
+  notes            String @default("")
+  photo_ext        String @default("")
+  created_at       String
+  updated_at       String
+
+  @@index([status], map: "idx_vehicles_status")
+}
+
+model zones {
+  id          BigInt @id @default(autoincrement())
+  name        String @unique
+  description String @default("")
+  created_at  String
+}

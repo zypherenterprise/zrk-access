@@ -1,0 +1,95 @@
+# ── Python ───────────────────────────────────────────────────────────────
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*.egg-info/
+*.egg
+.eggs/
+dist/
+build/
+.venv/
+venv/
+env/
+.Python
+tasks.txt
+# Design notes stay local. The GPU migration runbook is the exception — it has
+# to reach the production host via `git pull`, which is the whole point of it.
+#
+# NOTE the trailing `*`. A bare `docs/` excludes the DIRECTORY, and git cannot
+# re-include a file whose parent directory is excluded — `!docs/<file>` under
+# `docs/` silently does nothing. `docs/*` excludes the contents instead, which
+# is what makes the negation below work.
+docs/*
+!docs/gpu-migration-runbook.md
+
+# ── Runtime database ─────────────────────────────────────────────────────
+backend/vision_ai.db
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# ── Private biometric data ─────────────────────────────────────────────────
+data/embeddings/
+!data/embeddings/.gitkeep
+data/faces/
+!data/faces/.gitkeep
+backend/captured_faces/
+!backend/captured_faces/.gitkeep
+backend/shutter_refs/
+backend/backups/
+# scripts/backup.sh output — contains biometric vectors AND .env secrets.
+backups/
+
+# Console-user profile pictures (user-supplied personal data)
+backend/profiles/
+# Vehicle registry photos (id-derived files, same rule as profiles/)
+backend/vehicle_photos/
+# Site logo uploaded by the administrator (deployment-specific, not source)
+backend/branding/
+
+# ── Environment / secrets ─────────────────────────────────────────────────
+.env
+.env.local
+.env.*.local
+!.env.example
+!frontend/.env.local.example
+
+# ── Next.js / Node ───────────────────────────────────────────────────────
+node_modules/
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+frontend/.vercel/
+frontend/tsconfig.tsbuildinfo
+frontend/*.tsbuildinfo
+
+# ── ML model archives (extracted folders may be tracked or downloaded) ───
+models/insightface/models/buffalo_sc.zip
+
+# ── Training datasets / runs (large; not project source) ─────────────────
+# Trained weights ARE committed (models/fire/*.onnx) — only the raw data
+# and Ultralytics run output are ignored.
+datasets/
+runs/
+
+# ── IDE / OS ──────────────────────────────────────────────────────────────
+.pytest_cache/
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
+Thumbs.db
+desktop.ini
+
+# ── Arduino IDE temp files ────────────────────────────────────────────────
+esp32/**/.theia/
+
+# -- Standalone fire/smoke demo (self-contained clone, not part of the app) --
+fire_demo/
+
+# Zip built by create-deployment.ps1 for the Linux server
+deployment.zip
+deployment-temp/
+zrk-logs.zip

@@ -1,0 +1,89 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Scan test labels - ZRK Access</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  body { font: 14px/1.5 system-ui, sans-serif; margin: 0; padding: 24px; background: #f6f7f9; color: #111; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  p.lead { color: #555; margin: 0 0 24px; max-width: 60ch; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 16px; }
+  .card { background: #fff; border: 1px solid #e3e5e8; border-radius: 8px; padding: 16px; }
+  .card h2 { font-size: 14px; margin: 0 0 4px; }
+  .card p { font-size: 12px; color: #555; margin: 0 0 12px; }
+  .card img { width: 100%; max-width: 240px; image-rendering: pixelated; display: block; margin: 0 auto 12px; }
+  code { display: block; font-size: 11px; background: #f2f3f5; border-radius: 4px; padding: 8px; word-break: break-all; }
+</style>
+<h1>Camera label test codes</h1>
+<p class="lead">
+  Fake camera labels for testing Cameras &rarr; Add Camera &rarr; Scan device code.
+  Open this page on a phone or a second screen and hold it up to the webcam,
+  or print it. Each card shows what the scanner should do with it.
+</p>
+<div class="grid">
+  <div class="card">
+    <h2>Full RTSP URL (best case)</h2>
+    <p>Fills Stream URL verbatim + Device ID from the host. Nothing left to complete.</p>
+    <img src="01-full-rtsp-url.png" alt="Full RTSP URL (best case)">
+    <code>rtsp://admin:Passw0rd@192.168.1.64:554/Streaming/Channels/101</code>
+  </div>
+  <div class="card">
+    <h2>JSON payload (Hikvision-style)</h2>
+    <p>Fills Device ID from the serial and builds the stream host from the IP.</p>
+    <img src="02-json-payload.png" alt="JSON payload (Hikvision-style)">
+    <code>{"ip":"192.168.1.64","sn":"DS-2CD2143G0-I20240101AAWR123","port":554,"model":"DS-2CD2143G0-I","mac":"a4-cf-12-83-5e-2a"}</code>
+  </div>
+  <div class="card">
+    <h2>Key/value label</h2>
+    <p>Semicolon-separated fields; the MAC's colons survive intact.</p>
+    <img src="03-key-value.png" alt="Key/value label">
+    <code>SN:DS-2CD2143G0-I20240101AAWR123;MAC:A4:CF:12:83:5E:2A;IP:192.168.1.108</code>
+  </div>
+  <div class="card">
+    <h2>Bare serial only</h2>
+    <p>Fills Device ID. No network info on the label, so Stream URL stays blank.</p>
+    <img src="04-bare-serial.png" alt="Bare serial only">
+    <code>DS-2CD2143G0-I20200101AAWR123456789</code>
+  </div>
+  <div class="card">
+    <h2>Vendor support link (Dahua-style)</h2>
+    <p>The hostname is ignored (it is not the device) but ?sn= and &dt= are read.</p>
+    <img src="05-vendor-support-link.png" alt="Vendor support link (Dahua-style)">
+    <code>https://www.dahuasecurity.com/support?sn=5J07ABC123456&amp;dt=IPC-HDW2431T</code>
+  </div>
+  <div class="card">
+    <h2>Marketing text (negative test)</h2>
+    <p>Nothing useful in it — the panel should say so and show the raw value.</p>
+    <img src="06-unreadable.png" alt="Marketing text (negative test)">
+    <code>Thank you for choosing our product!</code>
+  </div>
+</div>
+<h1 style="margin-top:32px">SpeedFace-V5L sticker test codes</h1>
+<p class="lead">
+  Fake back-of-device labels for testing HRM &rarr; SpeedFace &rarr; Add Device &rarr; Scan device.
+</p>
+<div class="grid">
+  <div class="card">
+    <h2>Bare serial (most SpeedFace stickers)</h2>
+    <p>Fills Serial. Type the LAN IP, or use Find on network.</p>
+    <img src="zk-01-bare-serial.png" alt="Bare serial (most SpeedFace stickers)">
+    <code>CECK191260001</code>
+  </div>
+  <div class="card">
+    <h2>SN + MAC + IP</h2>
+    <p>Fills Serial and LAN IP. Port stays 4370.</p>
+    <img src="zk-02-key-value.png" alt="SN + MAC + IP">
+    <code>SN:CECK191260001;MAC:00:17:61:AA:BB:CC;IP:192.168.1.201</code>
+  </div>
+  <div class="card">
+    <h2>JSON payload</h2>
+    <p>Fills Serial, IP, and Comm Key.</p>
+    <img src="zk-03-json.png" alt="JSON payload">
+    <code>{"sn":"CECK191260001","ip":"192.168.1.201","model":"SpeedFace-V5L","commKey":0}</code>
+  </div>
+  <div class="card">
+    <h2>ZSmart / on-screen QR (negative)</h2>
+    <p>Must NOT fill the form — tell the operator to scan the back sticker.</p>
+    <img src="zk-04-wrong-app-qr.png" alt="ZSmart / on-screen QR (negative)">
+    <code>https://example.local/app/v1/adreg?sn=CECK191260001</code>
+  </div>
+</div>
