@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { jsonSafe, prisma } from "@/lib/prisma";
-import { hrmGate, liveMethodLabel, titleName } from "@/lib/hrm-api";
+import { hrmLiveGate, liveMethodLabel, titleName } from "@/lib/hrm-api";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -24,7 +24,7 @@ function stampSeconds(createdAt: string): number {
 }
 
 export async function GET(request: Request) {
-  const denied = await hrmGate(request);
+  const denied = await hrmLiveGate(request);
   if (denied) return denied;
   const url = new URL(request.url);
   const sinceRaw = url.searchParams.get("since");

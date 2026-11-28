@@ -121,9 +121,14 @@ def init_app_pin() -> None:
     if stored:
         _pin_hash = stored
         return
-    pin = env("APP_PIN") or "000000"
-    if not env("APP_PIN"):
-        print("[Auth] WARNING: APP_PIN not set - seeding dev default 000000.")
+    pin = (env("APP_PIN") or "").strip()
+    if not pin:
+        raise RuntimeError(
+            "APP_PIN is required on first run (4-6 digits). Set it in .env — "
+            "there is no default kiosk PIN."
+        )
+    if not validate_pin_format(pin):
+        raise RuntimeError("APP_PIN must be 4-6 digits.")
     _pin_hash = _hash_pin(pin)
     database.set_setting(PIN_SETTING_KEY, _pin_hash)
 
@@ -218,9 +223,16 @@ def init_admin_credentials() -> None:
         print("[Auth] WARNING: ADMIN_EMAIL is not set. There is no administrator account.")
         _admin_username = ""
         return
-    seed_pass = env("ADMIN_PASS") or "vision2024"
-    if not env("ADMIN_PASS"):
-        print("[Auth] WARNING: ADMIN_PASS not set - seeding insecure default.")
+    seed_pass = (env("ADMIN_PASS") or "").strip()
+    if not seed_pass:
+        raise RuntimeError(
+            "ADMIN_PASS is required on first run. Set it in .env — there is no "
+            "default administrator password."
+        )
+    if len(seed_pass) < ADMIN_MIN_PASSWORD_LEN:
+        raise RuntimeError(
+            f"ADMIN_PASS must be at least {ADMIN_MIN_PASSWORD_LEN} characters."
+        )
     database.ensure_administrator(seed_email, _hash_password(seed_pass), "Administrator")
     _admin_username = seed_email
 

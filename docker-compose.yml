@@ -340,9 +340,8 @@ services:
       # turn a recoverable "model missing" into an unrelated-looking EROFS.
       - ./models:/app/models
     healthcheck:
-      # /api/status is unauthenticated by design (see backend/auth.py's
-      # path_requires_auth), so this needs no credentials. Uses python rather
-      # than curl/wget, neither of which is in the slim base image.
+      # /api/status is an unauthenticated liveness probe only ({"status":"online"}).
+      # It must not expose roster/GPU data — see backend/main.py get_status.
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/status', timeout=5).status == 200 else 1)"]
       interval: 30s
       timeout: 10s

@@ -4514,7 +4514,8 @@ async def auth_check_monitor(request: Request):
 
 # ── User accounts (non-admin console operators) ───────────────────────────────
 
-SIGNUP_ENABLED = env("VISION_SIGNUP_ENABLED", "1") not in ("0", "false", "no")
+# Closed by default — open self-signup only after an operator opts in.
+SIGNUP_ENABLED = env("VISION_SIGNUP_ENABLED", "0") not in ("0", "false", "no")
 
 
 class UserSignupRequest(BaseModel):
@@ -5486,25 +5487,16 @@ async def get_stats():
 
 @app.get("/api/status")
 async def get_status():
-    registered = list_enrolled_names()
-    payload = {
-        "status":            "online",
-        "registered_count":  len(registered),
-        "registered_people": registered,
-    }
-    # VRAM is whole-card and therefore INCLUDES the captioning VLM's usage —
-    # that is the point. This card is shared, so "how much is free" is the only
-    # number that predicts whether the next model load succeeds, and it is the
-    # first thing to look at when detection has quietly fallen back to CPU.
-    # Never allowed to fail the healthcheck: docker-compose.yml polls this
-    # endpoint, so a driver hiccup must not mark the backend unhealthy.
-    try:
-        gpu = gpu_memory_info()
-        if gpu:
-            payload["gpu"] = gpu
-    except Exception:
-        pass
-    return payload
+    """Unauthenticated liveness probe for docker-compose healthchecks.
+
+    Deliberately returns only ``{"status": "online"}``. Enrolled names, counts,
+    and GPU details used to live here and were readable with no session — that
+    leaked the biometric roster on any host that could reach :8000. Use
+    ``/api/stats`` (dashboard.view) for counts and ``/api/gpu`` (manager) for
+    VRAM. A driver hiccup must not mark the backend unhealthy, so this path
+    never touches GPU or the enrollment store.
+    """
+    return {"status": "online"}
 
 
 # ---------------------------------------------------------------------------

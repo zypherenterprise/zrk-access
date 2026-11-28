@@ -3,7 +3,7 @@ import { Prisma } from "@prisma/client";
 import { jsonSafe, prisma } from "@/lib/prisma";
 import {
   detail,
-  hrmGate,
+  hrmPeopleGate,
   intParam,
   loadDevices,
   localDayBounds,
@@ -31,7 +31,7 @@ type PunchSql = {
 };
 
 export async function GET(request: Request) {
-  const denied = await hrmGate(request);
+  const denied = await hrmPeopleGate(request);
   if (denied) return denied;
   const url = new URL(request.url);
   const dateFrom = url.searchParams.get("date_from");

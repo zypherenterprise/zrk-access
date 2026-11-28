@@ -1,12 +1,33 @@
 import { isIP } from "node:net";
 import { NextResponse } from "next/server";
-import { guard, utcNow } from "@/lib/api-guard";
+import { guard, guardAny, utcNow } from "@/lib/api-guard";
 import { isSession } from "@/lib/session";
 import { prisma } from "@/lib/prisma";
 
-/** Permission for every /api/hrm JSON route. Returns a response to send, or null. */
-export async function hrmGate(request: Request): Promise<NextResponse | null> {
-  const gate = await guard("hrm.manage", request);
+/**
+ * HRM route gates — match backend/permissions.py, not a single blanket.
+ *
+ *   hrm.manage     devices, shifts, access schedules, device actions (manager)
+ *   employee.view  attendance sheet + punch log (operator)
+ *   live           kiosk/monitor + people: dashboard.view OR employee.view
+ */
+export async function hrmGate(
+  request: Request,
+  permission: string = "hrm.manage",
+): Promise<NextResponse | null> {
+  const gate = await guard(permission, request);
+  if (!isSession(gate)) return gate;
+  return null;
+}
+
+/** Attendance + punch log — operators with People access, not only managers. */
+export async function hrmPeopleGate(request: Request): Promise<NextResponse | null> {
+  return hrmGate(request, "employee.view");
+}
+
+/** SpeedFace live strip on /monitor — PIN kiosk (dashboard.view) or operators. */
+export async function hrmLiveGate(request: Request): Promise<NextResponse | null> {
+  const gate = await guardAny(["dashboard.view", "employee.view"], request);
   if (!isSession(gate)) return gate;
   return null;
 }

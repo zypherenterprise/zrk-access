@@ -82,7 +82,8 @@ export function cookieSecure(): boolean {
 }
 
 export function signupEnabled(): boolean {
-  const raw = process.env.VISION_SIGNUP_ENABLED ?? "1";
+  // Closed by default — match backend/main.py SIGNUP_ENABLED.
+  const raw = process.env.VISION_SIGNUP_ENABLED ?? "0";
   return !["0", "false", "no"].includes(raw);
 }
 

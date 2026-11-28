@@ -1,12 +1,12 @@
 import { NextResponse } from "next/server";
 import { jsonSafe } from "@/lib/prisma";
-import { attendancePayload, detail, hrmGate, intParam, localDateString, validDate } from "@/lib/hrm-api";
+import { attendancePayload, detail, hrmPeopleGate, intParam, localDateString, validDate } from "@/lib/hrm-api";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
-  const denied = await hrmGate(request);
+  const denied = await hrmPeopleGate(request);
   if (denied) return denied;
   const url = new URL(request.url);
   const zoneId = intParam(url.searchParams.get("zone_id"));
